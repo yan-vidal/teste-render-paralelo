@@ -2,54 +2,63 @@ name: render
 on:
   workflow_dispatch:
     inputs:
+      tag: {description: "release temporária com o pacote", required: true}
       total: {description: "quadros do vídeo", default: "49332"}
 env:
-  PARTES: 20
+  PEDACOS: 60
+  GH_TOKEN: ${{ github.token }}
 jobs:
-  partes:
+  pedacos:
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       max-parallel: 20
       matrix:
-        parte: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
+        # pedaços mais pesados primeiro (tempo medido no teste 1): quem termina pega o próximo
+        pedaco: [15, 16, 17, 39, 40, 41, 30, 31, 32, 51, 52, 53, 3, 4, 5, 18, 19, 20, 42, 43, 44, 21, 22, 23, 57, 58, 59, 6, 7, 8, 24, 25, 26, 0, 1, 2, 36, 37, 38, 12, 13, 14, 54, 55, 56, 45, 46, 47, 48, 49, 50, 33, 34, 35, 27, 28, 29, 9, 10, 11]
     steps:
-      - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: {node-version: 20}
       - name: instalar
         run: |
+          gh release download "${{ github.event.inputs.tag }}" -R "$GITHUB_REPOSITORY" -p pacote.tgz && tar -xzf pacote.tgz && rm pacote.tgz
           npm init -y >/dev/null
           npm i --no-save @remotion/cli@4.0.548 remotion@4.0.548 >/dev/null 2>&1
           npx remotion browser ensure >/dev/null 2>&1 || true
           for f in bundle/*.js; do [ -f "$f.map" ] || echo '{"version":3,"sources":[],"names":[],"mappings":""}' > "$f.map"; done
-          echo "CPUs: $(nproc)"
       - name: renderizar
         run: |
-          T=${{ github.event.inputs.total }}; P=${{ matrix.parte }}
-          DE=$(( T * P / PARTES )); ATE=$(( T * (P + 1) / PARTES - 1 ))
+          T=${{ github.event.inputs.total }}; C=${{ matrix.pedaco }}; N=$(printf %02d $C)
+          DE=$(( T * C / PEDACOS )); ATE=$(( T * (C + 1) / PEDACOS - 1 ))
           INI=$(date +%s)
-          npx remotion render bundle VetorialDeclarativo parte.mp4 --props=props.json --frames=$DE-$ATE \
+          npx remotion render bundle VetorialDeclarativo pedaco-$N.mp4 --props=props.json --frames=$DE-$ATE \
             --scale=0.6666666666666666 --gl=swangle --concurrency=$(nproc) --muted --codec=h264 --crf=20 \
             --x264-preset=veryfast --log=error
-          S=$(( $(date +%s) - INI ))
-          echo "parte $P: quadros $DE-$ATE ($(( ATE - DE + 1 ))) em ${S}s" | tee -a $GITHUB_STEP_SUMMARY
-          mv parte.mp4 parte-$(printf %02d $P).mp4
+          V=$(( $(date +%s) - INI ))
+          npx remotion render bundle VetorialDeclarativo pedaco-$N.wav --props=props.json --frames=$DE-$ATE \
+            --codec=wav --concurrency=$(nproc) --log=error
+          echo "pedaço $C: quadros $DE-$ATE, vídeo ${V}s, áudio $(( $(date +%s) - INI - V ))s" | tee -a $GITHUB_STEP_SUMMARY
       - uses: actions/upload-artifact@v4
-        with: {name: "parte-${{ matrix.parte }}", path: "parte-*.mp4", retention-days: 1}
+        with: {name: "pedaco-${{ matrix.pedaco }}", path: "pedaco-*", retention-days: 1}
   juntar:
-    needs: partes
+    needs: pedacos
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/setup-node@v4
-        with: {node-version: 20}
-      - uses: actions/download-artifact@v4
-        with: {pattern: "parte-*", merge-multiple: true}
-      - name: juntar
+      - name: ffmpeg e pacote
         run: |
-          npm init -y >/dev/null && npm i --no-save @remotion/cli@4.0.548 remotion@4.0.548 >/dev/null 2>&1
-          ls parte-*.mp4 | sort | sed "s/^/file '/; s/$/'/" > lista.txt
-          npx remotion ffmpeg -v error -f concat -safe 0 -i lista.txt -c copy video-720p60.mp4
-          ls -la video-720p60.mp4
+          sudo apt-get -qq update >/dev/null && sudo apt-get -qq install -y ffmpeg >/dev/null
+          gh release download "${{ github.event.inputs.tag }}" -R "$GITHUB_REPOSITORY" -p pacote.tgz && tar -xzf pacote.tgz ./masterizar.py
+      - uses: actions/download-artifact@v4
+        with: {pattern: "pedaco-*", merge-multiple: true}
+      - name: juntar e masterizar
+        run: |
+          T=${{ github.event.inputs.total }}
+          ls pedaco-*.mp4 | sort | sed "s/^/file '/; s/$/'/" > v.txt
+          ls pedaco-*.wav | sort | sed "s/^/file '/; s/$/'/" > a.txt
+          ffmpeg -v error -f concat -safe 0 -i v.txt -c copy video.mp4
+          ffmpeg -v error -f concat -safe 0 -i a.txt -c copy audio.wav
+          ffmpeg -v error -i video.mp4 -i audio.wav -map 0:v:0 -map 1:a:0 -c:v copy -c:a alac -t $(python3 -c "print($T/60)") final.mp4
+          python3 masterizar.py final.mp4
+          mv final.mp4 episodio-720p60.mp4 && ls -la episodio-720p60.mp4
       - uses: actions/upload-artifact@v4
-        with: {name: "video", path: "video-720p60.mp4", retention-days: 1}
+        with: {name: "video", path: "episodio-720p60.mp4", retention-days: 1}
