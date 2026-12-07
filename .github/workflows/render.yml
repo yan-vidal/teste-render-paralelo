@@ -4,8 +4,12 @@ on:
     inputs:
       tag: {description: "release temporária com o pacote", required: true}
       total: {description: "quadros do vídeo", default: "49332"}
+      pedacos: {description: "em quantos pedaços dividir", default: "60"}
+      escala: {description: "2/3 = 720p, 2 = 4K", default: "0.6666666666666666"}
+      ordem: {description: "lista JSON dos pedaços, mais pesados primeiro", required: true}
+      nome: {description: "nome do vídeo final", default: "episodio-720p60"}
 env:
-  PEDACOS: 60
+  PEDACOS: ${{ github.event.inputs.pedacos }}
   GH_TOKEN: ${{ github.token }}
 jobs:
   pedacos:
@@ -15,7 +19,7 @@ jobs:
       max-parallel: 20
       matrix:
         # pedaços mais pesados primeiro (tempo medido no teste 1): quem termina pega o próximo
-        pedaco: [15, 16, 17, 39, 40, 41, 30, 31, 32, 51, 52, 53, 3, 4, 5, 18, 19, 20, 42, 43, 44, 21, 22, 23, 57, 58, 59, 6, 7, 8, 24, 25, 26, 0, 1, 2, 36, 37, 38, 12, 13, 14, 54, 55, 56, 45, 46, 47, 48, 49, 50, 33, 34, 35, 27, 28, 29, 9, 10, 11]
+        pedaco: ${{ fromJSON(github.event.inputs.ordem) }}
     steps:
       - uses: actions/setup-node@v4
         with: {node-version: 20}
@@ -28,11 +32,11 @@ jobs:
           for f in bundle/*.js; do [ -f "$f.map" ] || echo '{"version":3,"sources":[],"names":[],"mappings":""}' > "$f.map"; done
       - name: renderizar
         run: |
-          T=${{ github.event.inputs.total }}; C=${{ matrix.pedaco }}; N=$(printf %02d $C)
+          T=${{ github.event.inputs.total }}; C=${{ matrix.pedaco }}; N=$(printf %03d $C)
           DE=$(( T * C / PEDACOS )); ATE=$(( T * (C + 1) / PEDACOS - 1 ))
           INI=$(date +%s)
           npx remotion render bundle VetorialDeclarativo pedaco-$N.mp4 --props=props.json --frames=$DE-$ATE \
-            --scale=0.6666666666666666 --gl=swangle --concurrency=$(nproc) --muted --codec=h264 --crf=20 \
+            --scale=${{ github.event.inputs.escala }} --gl=swangle --concurrency=$(nproc) --muted --codec=h264 --crf=20 \
             --x264-preset=veryfast --log=error
           V=$(( $(date +%s) - INI ))
           npx remotion render bundle VetorialDeclarativo pedaco-$N.wav --props=props.json --frames=$DE-$ATE \
@@ -59,6 +63,6 @@ jobs:
           ffmpeg -v error -f concat -safe 0 -i a.txt -c copy audio.wav
           ffmpeg -v error -i video.mp4 -i audio.wav -map 0:v:0 -map 1:a:0 -c:v copy -c:a alac -t $(python3 -c "print($T/60)") final.mp4
           python3 masterizar.py final.mp4
-          mv final.mp4 episodio-720p60.mp4 && ls -la episodio-720p60.mp4
+          mv final.mp4 "${{ github.event.inputs.nome }}.mp4" && ls -la *.mp4
       - uses: actions/upload-artifact@v4
-        with: {name: "video", path: "episodio-720p60.mp4", retention-days: 1}
+        with: {name: "video", path: "${{ github.event.inputs.nome }}.mp4", retention-days: 1}
