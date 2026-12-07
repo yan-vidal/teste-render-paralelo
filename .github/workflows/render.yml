@@ -1,0 +1,55 @@
+name: render
+on:
+  workflow_dispatch:
+    inputs:
+      total: {description: "quadros do vídeo", default: "49332"}
+env:
+  PARTES: 20
+jobs:
+  partes:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix:
+        parte: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: 20}
+      - name: instalar
+        run: |
+          npm init -y >/dev/null
+          npm i --no-save @remotion/cli@4.0.548 remotion@4.0.548 >/dev/null 2>&1
+          npx remotion browser ensure >/dev/null 2>&1 || true
+          for f in bundle/*.js; do [ -f "$f.map" ] || echo '{"version":3,"sources":[],"names":[],"mappings":""}' > "$f.map"; done
+          echo "CPUs: $(nproc)"
+      - name: renderizar
+        run: |
+          T=${{ github.event.inputs.total }}; P=${{ matrix.parte }}
+          DE=$(( T * P / PARTES )); ATE=$(( T * (P + 1) / PARTES - 1 ))
+          INI=$(date +%s)
+          npx remotion render bundle VetorialDeclarativo parte.mp4 --props=props.json --frames=$DE-$ATE \
+            --scale=0.6666666666666666 --gl=swangle --concurrency=$(nproc) --muted --codec=h264 --crf=20 \
+            --x264-preset=veryfast --log=error
+          S=$(( $(date +%s) - INI ))
+          echo "parte $P: quadros $DE-$ATE ($(( ATE - DE + 1 ))) em ${S}s" | tee -a $GITHUB_STEP_SUMMARY
+          mv parte.mp4 parte-$(printf %02d $P).mp4
+      - uses: actions/upload-artifact@v4
+        with: {name: "parte-${{ matrix.parte }}", path: "parte-*.mp4", retention-days: 1}
+  juntar:
+    needs: partes
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-node@v4
+        with: {node-version: 20}
+      - uses: actions/download-artifact@v4
+        with: {pattern: "parte-*", merge-multiple: true}
+      - name: juntar
+        run: |
+          npm init -y >/dev/null && npm i --no-save @remotion/cli@4.0.548 remotion@4.0.548 >/dev/null 2>&1
+          ls parte-*.mp4 | sort | sed "s/^/file '/; s/$/'/" > lista.txt
+          npx remotion ffmpeg -v error -f concat -safe 0 -i lista.txt -c copy video-720p60.mp4
+          ls -la video-720p60.mp4
+      - uses: actions/upload-artifact@v4
+        with: {name: "video", path: "video-720p60.mp4", retention-days: 1}
