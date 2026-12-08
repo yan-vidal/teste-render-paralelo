@@ -1,68 +1,141 @@
 name: render
+run-name: render / ${{ inputs.tag }}
+# Publicar somente este workflow no repositório público. Nunca publicar o projeto/bundle.
 on:
   workflow_dispatch:
     inputs:
-      tag: {description: "release temporária com o pacote", required: true}
-      total: {description: "quadros do vídeo", default: "49332"}
-      pedacos: {description: "em quantos pedaços dividir", default: "60"}
-      escala: {description: "2/3 = 720p, 2 = 4K", default: "0.6666666666666666"}
-      ordem: {description: "lista JSON dos pedaços, mais pesados primeiro", required: true}
-      nome: {description: "nome do vídeo final", default: "episodio-720p60"}
-env:
-  PEDACOS: ${{ github.event.inputs.pedacos }}
-  GH_TOKEN: ${{ github.token }}
+      tag: {description: "Release com pacote.tgz.age", required: true, type: string}
+      total: {description: "Quadros totais", required: true, type: string}
+      trechos: {description: "JSON [{i,de,ate}], ate exclusivo", required: true, type: string}
+      fps: {description: "FPS", required: true, type: choice, options: ["30", "60"]}
+      escala: {description: "Escala", required: true, type: string}
+      destinatario: {description: "Pública age X25519 de saída", required: true, type: string}
+permissions:
+  contents: read
+concurrency:
+  group: render-todas-as-vagas
+  cancel-in-progress: false
+  queue: max
 jobs:
   pedacos:
+    name: pedaco-${{ matrix.trecho.i }}
     runs-on: ubuntu-latest
+    timeout-minutes: 360
     strategy:
       fail-fast: false
       max-parallel: 20
       matrix:
-        # pedaços mais pesados primeiro (tempo medido no teste 1): quem termina pega o próximo
-        pedaco: ${{ fromJSON(github.event.inputs.ordem) }}
+        trecho: ${{ fromJSON(inputs.trechos) }}
+    env:
+      TAG: ${{ inputs.tag }}
+      TOTAL: ${{ inputs.total }}
+      FPS: ${{ inputs.fps }}
+      ESCALA: ${{ inputs.escala }}
+      TRECHOS: ${{ inputs.trechos }}
+      DESTINATARIO: ${{ inputs.destinatario }}
+      INDICE: ${{ matrix.trecho.i }}
+      INICIO: ${{ matrix.trecho.de }}
+      FIM_EXCLUSIVO: ${{ matrix.trecho.ate }}
     steps:
       - uses: actions/setup-node@v4
         with: {node-version: 20}
       - name: instalar
+        shell: bash
         run: |
-          gh release download "${{ github.event.inputs.tag }}" -R "$GITHUB_REPOSITORY" -p pacote.tgz && tar -xzf pacote.tgz && rm pacote.tgz
-          npm init -y >/dev/null
+          set -euo pipefail
+          umask 077
+          python3 - <<'PY'
+          import json, os, re
+          trechos = json.loads(os.environ['TRECHOS'])
+          total = int(os.environ['TOTAL'])
+          assert 1 <= len(trechos) <= 256
+          fim = 0
+          for i, t in enumerate(sorted(trechos, key=lambda t: t['i'])):
+              assert all(type(t[k]) is int for k in ('i', 'de', 'ate'))
+              assert t['i'] == i and t['de'] == fim and t['ate'] - t['de'] >= 30
+              fim = t['ate']
+          assert fim == total
+          assert re.fullmatch(r'render-[0-9a-f]{32}', os.environ['TAG'])
+          assert re.fullmatch(r'age1[023456789acdefghjklmnpqrstuvwxyz]{58}', os.environ['DESTINATARIO'])
+          assert int(os.environ['FPS']) in (30, 60)
+          assert float(os.environ['ESCALA']) in (2/3, 2)
+          PY
+          mkdir -p "$RUNNER_TEMP/render-tools" "$RUNNER_TEMP/render-claro" "$RUNNER_TEMP/render-cifrado"
+          # Checksum fixado dos assets oficiais, ver instalar-age.sh no projeto privado.
+          curl --proto '=https' --tlsv1.2 -fsSL --retry 3 \
+            https://github.com/FiloSottile/age/releases/download/v1.3.2/age-v1.3.2-linux-amd64.tar.gz \
+            -o "$RUNNER_TEMP/render-tools/age.tgz"
+          printf '%s  %s\n' cbe24006683f8eb669266162894b9a522a1af52f2665fbc63a4bb032ed26ac10 "$RUNNER_TEMP/render-tools/age.tgz" | sha256sum --check --status
+          tar -xzf "$RUNNER_TEMP/render-tools/age.tgz" -C "$RUNNER_TEMP/render-tools" age/age
+          npm init -y >/dev/null 2>&1
           npm i --no-save @remotion/cli@4.0.548 remotion@4.0.548 >/dev/null 2>&1
-          npx remotion browser ensure >/dev/null 2>&1 || true
-          for f in bundle/*.js; do [ -f "$f.map" ] || echo '{"version":3,"sources":[],"names":[],"mappings":""}' > "$f.map"; done
+          npx remotion browser ensure >/dev/null 2>&1
+      - name: decifrar
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RENDER_AGE_KEY: ${{ secrets.RENDER_AGE_KEY }}
+        run: |
+          set +x
+          set -euo pipefail
+          umask 077
+          # Não imprimir diagnóstico do age/tar/props, mesmo se o pacote for inválido.
+          trap 'rm -f "$RUNNER_TEMP/render-tools/identidade" "$RUNNER_TEMP/render-tools/pacote.tgz"' EXIT
+          (
+            test -n "$RENDER_AGE_KEY"
+            printf '%s\n' "$RENDER_AGE_KEY" > "$RUNNER_TEMP/render-tools/identidade"
+            unset RENDER_AGE_KEY
+            gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p pacote.tgz.age -D "$RUNNER_TEMP/render-tools"
+            unset GH_TOKEN
+            "$RUNNER_TEMP/render-tools/age/age" -d -i "$RUNNER_TEMP/render-tools/identidade" \
+              -o "$RUNNER_TEMP/render-tools/pacote.tgz" "$RUNNER_TEMP/render-tools/pacote.tgz.age"
+            rm -f "$RUNNER_TEMP/render-tools/identidade"
+            tar -xzf "$RUNNER_TEMP/render-tools/pacote.tgz" -C "$RUNNER_TEMP/render-claro"
+            python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          d = json.loads((Path(os.environ['RUNNER_TEMP']) / 'render-claro/props.json').read_text())
+          assert d['resolucao']['fps'] == int(os.environ['FPS'])
+          PY
+          ) >/dev/null 2>&1
       - name: renderizar
+        shell: bash
         run: |
-          T=${{ github.event.inputs.total }}; C=${{ matrix.pedaco }}; N=$(printf %03d $C)
-          DE=$(( T * C / PEDACOS )); ATE=$(( T * (C + 1) / PEDACOS - 1 ))
+          set +x
+          set -euo pipefail
+          umask 077
+          N=$(printf %03d "$INDICE")
+          DE=$INICIO; ATE=$(( FIM_EXCLUSIVO - 1 ))
           INI=$(date +%s)
-          npx remotion render bundle VetorialDeclarativo pedaco-$N.mp4 --props=props.json --frames=$DE-$ATE \
-            --scale=${{ github.event.inputs.escala }} --gl=swangle --concurrency=$(nproc) --muted --codec=h264 --crf=20 \
-            --x264-preset=veryfast --log=error
-          V=$(( $(date +%s) - INI ))
-          npx remotion render bundle VetorialDeclarativo pedaco-$N.wav --props=props.json --frames=$DE-$ATE \
-            --codec=wav --concurrency=$(nproc) --log=error
-          echo "pedaço $C: quadros $DE-$ATE, vídeo ${V}s, áudio $(( $(date +%s) - INI - V ))s" | tee -a $GITHUB_STEP_SUMMARY
-      - uses: actions/upload-artifact@v4
-        with: {name: "pedaco-${{ matrix.pedaco }}", path: "pedaco-*", retention-days: 1}
-  juntar:
-    needs: pedacos
-    runs-on: ubuntu-latest
-    steps:
-      - name: ffmpeg e pacote
+          (
+            CLARO="$RUNNER_TEMP/render-claro"
+            CIFRADO="$RUNNER_TEMP/render-cifrado"
+            for f in "$CLARO"/bundle/*.js; do
+              [ -f "$f.map" ] || printf '%s' '{"version":3,"sources":[],"names":[],"mappings":""}' > "$f.map"
+            done
+            npx remotion render "$CLARO/bundle" VetorialDeclarativo "$CLARO/pedaco-$N.mp4" \
+              --props="$CLARO/props.json" --frames="$DE-$ATE" --scale="$ESCALA" --gl=swangle \
+              --concurrency="$(nproc)" --muted --codec=h264 --crf=20 --x264-preset=veryfast --log=error
+            npx remotion render "$CLARO/bundle" VetorialDeclarativo "$CLARO/pedaco-$N.wav" \
+              --props="$CLARO/props.json" --frames="$DE-$ATE" --codec=wav --concurrency="$(nproc)" --log=error
+            for EXT in mp4 wav; do
+              "$RUNNER_TEMP/render-tools/age/age" -r "$DESTINATARIO" \
+                -o "$CIFRADO/pedaco-$N.$EXT.age" "$CLARO/pedaco-$N.$EXT"
+            done
+            rm -rf "$CLARO"
+          ) >/dev/null 2>&1
+          printf 'quadros %s-%s; %ss\n' "$DE" "$ATE" "$(( $(date +%s) - INI ))" >> "$GITHUB_STEP_SUMMARY"
+      - name: apagar claro
+        if: always()
+        shell: bash
         run: |
-          sudo apt-get -qq update >/dev/null && sudo apt-get -qq install -y ffmpeg >/dev/null
-          gh release download "${{ github.event.inputs.tag }}" -R "$GITHUB_REPOSITORY" -p pacote.tgz && tar -xzf pacote.tgz ./masterizar.py
-      - uses: actions/download-artifact@v4
-        with: {pattern: "pedaco-*", merge-multiple: true}
-      - name: juntar e masterizar
-        run: |
-          T=${{ github.event.inputs.total }}
-          ls pedaco-*.mp4 | sort | sed "s/^/file '/; s/$/'/" > v.txt
-          ls pedaco-*.wav | sort | sed "s/^/file '/; s/$/'/" > a.txt
-          ffmpeg -v error -f concat -safe 0 -i v.txt -c copy video.mp4
-          ffmpeg -v error -f concat -safe 0 -i a.txt -c copy audio.wav
-          ffmpeg -v error -i video.mp4 -i audio.wav -map 0:v:0 -map 1:a:0 -c:v copy -c:a alac -t $(python3 -c "print($T/60)") final.mp4
-          python3 masterizar.py final.mp4
-          mv final.mp4 "${{ github.event.inputs.nome }}.mp4" && ls -la *.mp4
+          rm -rf "$RUNNER_TEMP/render-claro" "$RUNNER_TEMP/render-tools"
       - uses: actions/upload-artifact@v4
-        with: {name: "video", path: "${{ github.event.inputs.nome }}.mp4", retention-days: 1}
+        with:
+          name: pedaco-${{ matrix.trecho.i }}
+          path: |
+            ${{ runner.temp }}/render-cifrado/pedaco-*.mp4.age
+            ${{ runner.temp }}/render-cifrado/pedaco-*.wav.age
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
