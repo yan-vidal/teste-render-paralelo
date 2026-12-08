@@ -10,6 +10,7 @@ on:
       fps: {description: "FPS", required: true, type: choice, options: ["30", "60"]}
       escala: {description: "Escala", required: true, type: string}
       destinatario: {description: "Pública age X25519 de saída", required: true, type: string}
+      vagas: {description: "Vagas desta conta (1 a 20)", required: false, default: "20", type: string}
 permissions:
   contents: read
 concurrency:
@@ -23,7 +24,7 @@ jobs:
     timeout-minutes: 360
     strategy:
       fail-fast: false
-      max-parallel: 20
+      max-parallel: ${{ fromJSON(inputs.vagas || '20') }}
       matrix:
         trecho: ${{ fromJSON(inputs.trechos) }}
     env:
@@ -32,6 +33,7 @@ jobs:
       FPS: ${{ inputs.fps }}
       ESCALA: ${{ inputs.escala }}
       TRECHOS: ${{ inputs.trechos }}
+      VAGAS: ${{ inputs.vagas || '20' }}
       DESTINATARIO: ${{ inputs.destinatario }}
       INDICE: ${{ matrix.trecho.i }}
       INICIO: ${{ matrix.trecho.de }}
@@ -49,12 +51,14 @@ jobs:
           trechos = json.loads(os.environ['TRECHOS'])
           total = int(os.environ['TOTAL'])
           assert 1 <= len(trechos) <= 256
-          fim = 0
-          for i, t in enumerate(sorted(trechos, key=lambda t: t['i'])):
+          fim, indices = 0, set()
+          for t in sorted(trechos, key=lambda t: t['de']):
               assert all(type(t[k]) is int for k in ('i', 'de', 'ate'))
-              assert t['i'] == i and t['de'] == fim and t['ate'] - t['de'] >= 30
+              assert 0 <= t['i'] < 256 and t['i'] not in indices
+              assert fim <= t['de'] < t['ate'] <= total and t['ate'] - t['de'] >= 30
+              indices.add(t['i'])
               fim = t['ate']
-          assert fim == total
+          assert 1 <= int(os.environ['VAGAS']) <= 20
           assert re.fullmatch(r'render-[0-9a-f]{32}', os.environ['TAG'])
           assert re.fullmatch(r'age1[023456789acdefghjklmnpqrstuvwxyz]{58}', os.environ['DESTINATARIO'])
           assert int(os.environ['FPS']) in (30, 60)
