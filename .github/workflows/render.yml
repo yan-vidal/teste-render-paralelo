@@ -62,7 +62,7 @@ jobs:
           assert re.fullmatch(r'render-[0-9a-f]{32}', os.environ['TAG'])
           assert re.fullmatch(r'age1[023456789acdefghjklmnpqrstuvwxyz]{58}', os.environ['DESTINATARIO'])
           assert int(os.environ['FPS']) in (30, 60)
-          assert float(os.environ['ESCALA']) in (2/3, 2)
+          assert float(os.environ['ESCALA']) in (1/2, 2/3, 2)
           PY
           mkdir -p "$RUNNER_TEMP/render-tools" "$RUNNER_TEMP/render-claro" "$RUNNER_TEMP/render-cifrado"
           # Checksum fixado dos assets oficiais, ver instalar-age.sh no projeto privado.
